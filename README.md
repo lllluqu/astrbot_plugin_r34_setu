@@ -52,7 +52,7 @@
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `api_key` / `user_id` | 已填 | rule34 自 2025-08 起强制要求凭据，缺失只会返回 `Missing authentication.` |
+| `api_key` / `user_id` | 空（要自己填） | rule34 自 2025-08 起强制要求凭据，缺失只会返回 `Missing authentication.`；仓库里不含任何凭据 |
 | `proxy_url` | `http://127.0.0.1:7890` | 支持 `http://`、`socks5://`、`socks5h://`、`socks4://`；留空 = 直连 |
 | `base_tags` | `["male_only"]` | 随机池来源。**male_only 在 rule34 = Male Focus（画面只有男性角色），不是「男性向」** |
 | `keywords` | `["色图","涩图","涩涩"]` | 包含即触发 |
@@ -64,6 +64,10 @@
 | `media_mode` | `original` | `original`(file_url 原图) / `sample` / `preview` |
 | `image_transfer` | `file` | `file` = 写临时文件发送（最稳）；`base64` = 不落盘（AstrBot 与 NapCat 不在同一台机器/不在同一文件系统时用） |
 | `file_name_mode` | `camera` | 临时图片的文件名：`camera` = 随机相机名 `IMG_20261202_093726_e4ef.jpg`；`hex` = 16 位随机十六进制；`keep` = 旧的 `r34_<帖子 id>`（只对账调试用）。默认不再把来源写进文件名 |
+| `send_mode` | `image` | **`image` 直接发图片 / `forward` 伪造合并转发**（聊天记录卡片，抗吞，详见 3.1）。转发失败或平台不认会自动退回直接发图 |
+| `forward_name` | `图集` | 卡片显示的名字（「来自 图集 的聊天记录」），随便填 |
+| `forward_uin` | 空 | 卡片显示的 QQ 号；留空 = 机器人自己号最稳 |
+| `forward_layout` | `single` | `single` 所有图放一张卡片 / `each` 每张图一页（配 `send_caption` 时每页带 `#id 宽x高`） |
 | `allow_gif` / `allow_video` | `true` / `true` | gif 直接发；mp4 等按视频发（单独一条消息） |
 | `dedup` | `true` | 记住已发过的帖子 ID（`data/plugin_data/astrbot_plugin_r34_setu/seen_ids.json`，保留最近 4000 条） |
 | `content_guard` | `true` | 只拦 child/loli/shota/incest 等违法题材 tag，与 rating 过滤无关；关掉则完全不拦 |
@@ -76,6 +80,17 @@
 | `count_cache_minutes` | `360` | tag 命中总数的缓存时间 |
 | `temp_ttl_minutes` | `30` | 残留临时文件的兜底清理时间 |
 | `api_base` | `https://api.rule34.xxx/index.php` | 一般不用改 |
+
+### 3.1 直接发图 vs 伪造转发（`send_mode`）
+
+`send_mode=forward` 时，本次的图被打包成一张「聊天记录」卡片（OneBot 的 node / 合并转发），QQ 里显示成「来自 `forward_name` 的聊天记录」，点开才看图。卡片里的图走 `base64://`，**不写临时文件**。
+
+- `forward_layout=single`：N 张图塞进卡片的一页；`each`：每张图一页（配 `send_caption` 时每页带 `#id 宽x高`）。
+- `forward_name` 是卡片上的名字，随便填；`forward_uin` 是卡片上的 QQ 号，留空用机器人自己的号（填别人的只是显示文本，有些协议端会校验，失败就退回直接发图）。
+- 只对 OneBot 系协议端有效（`aiocqhttp` / `onebot` / `napcat`）。Telegram 之类不认 node 段，或卡片构造抛异常时，插件**自动退回直接发图**，不会让消息整条消失。
+- 视频不进卡片，仍按单独一条消息发（QQ 对「同一条里既有图又有视频」支持不稳定）。
+
+实测边界（照实说）：组件与协议映射是实测的 —— AstrBot v4.29.4 有 `Node`/`Nodes` 组件，`Node` 会把 `Image` 自动转成 `base64://`，aiocqhttp 适配器遇到 `Nodes` 就调 `send_group_forward_msg`（私聊 `send_private_forward_msg`）。但**「转发比直接发图少被吞」这件事我没法替你测**——那取决于你那边 QQ 客户端和风控，只能你自己在群里开 `forward` 对比。卡片确定的好处是链路短：图片字节直接内联，协议端不用下载也不用读本地文件。代价是必须点开才看得到图，封面只有前几条预览。
 
 ## 4. 诊断指令
 
