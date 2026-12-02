@@ -1,0 +1,11 @@
+name: astrbot_plugin_r34_setu
+display_name: 涩图 · rule34 male_only
+version: 1.2.0
+author: DeepSeek Harness（请改成你的名字）
+desc: >-
+  消息中包含【色图】【涩图】【涩涩】等关键词时，从 rule34.xxx 的 male_only tag 分类下随机抽取图片，
+  发送到群聊或私聊。支持一次请求多张、透传额外 tag，支持 http / socks5 代理，
+  由插件自行下载原图后以本地文件发送（避免 NapCat 自行抓取 URL 失败）。
+short_desc: 关键词触发，从 rule34.xxx male_only 随机发图（支持代理）
+repo: ""
+astrbot_version: ">=4.16.0"
