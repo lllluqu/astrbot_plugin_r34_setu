@@ -1,0 +1,5 @@
+# aiohttp is already provided by AstrBot (AstrBot depends on aiohttp>=3.11.18), so it is not listed here.
+# aiohttp-socks is only needed when proxy_url uses socks5:// / socks5h:// / socks4://.
+# If you use an http:// proxy (Clash mixed port 7890 also speaks http), you can delete this file entirely.
+# Max released version of aiohttp-socks is 0.12.0, so do not pin >=2.x.
+aiohttp-socks>=0.11.0
