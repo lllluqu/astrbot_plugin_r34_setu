@@ -1,0 +1,191 @@
+{
+  "api_key": {
+    "description": "rule34.xxx API Key",
+    "type": "string",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "必须自己填。登录 rule34.xxx 后在 API 页面申请；2025-08 起所有 dapi 请求必须带 api_key + user_id，否则只返回 'Missing authentication.'。本仓库不含任何凭据，也不要把填好的配置文件提交回公开仓库。",
+    "secret": true
+  },
+  "user_id": {
+    "description": "rule34.xxx 用户 ID",
+    "type": "string",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "与 api_key 配对使用（rule34 账号的数字 ID，个人主页 URL 里能看到）",
+    "secret": true
+  },
+  "proxy_url": {
+    "description": "代理地址",
+    "type": "string",
+    "default": "http://127.0.0.1:7890",
+    "obvious_hint": true,
+    "hint": "支持 http://host:port、socks5://host:port、socks5h://host:port、socks4://host:port；socks5h/socks4a 让代理端解析 DNS（本机 DNS 被污染时必须用它，否则 socks5:// 会连不上）；留空 = 直连",
+    "placeholder": "socks5h://127.0.0.1:7890"
+  },
+  "base_tags": {
+    "description": "基础 tag（随机池来源，AND 关系）",
+    "type": "list",
+    "items": "string",
+    "default": ["male_only"],
+    "obvious_hint": true,
+    "hint": "male_only 在 rule34 的含义是 Male Focus（画面只有男性角色），不是『男性向』。要『男性向但含女性角色』请用 1boy 之类"
+  },
+  "keywords": {
+    "description": "触发关键词（消息包含即触发）",
+    "type": "list",
+    "items": "string",
+    "default": ["色图", "涩图", "涩涩"]
+  },
+  "enable_group": {
+    "description": "允许群聊触发",
+    "type": "bool",
+    "default": true
+  },
+  "group_need_at": {
+    "description": "群聊需要 @机器人 才触发",
+    "type": "bool",
+    "default": true,
+    "hint": "开启时：@机器人、@全体成员、引用机器人消息 都算唤醒；关闭后群里任何含关键词的消息都会触发"
+  },
+  "enable_private": {
+    "description": "允许私聊触发",
+    "type": "bool",
+    "default": true
+  },
+  "max_images": {
+    "description": "单次最多发送几张",
+    "type": "int",
+    "default": 3,
+    "slider": { "min": 1, "max": 10 }
+  },
+  "exclude_tags": {
+    "description": "排除 tag（可选，默认不排除）",
+    "type": "list",
+    "items": "string",
+    "default": [],
+    "hint": "会拼成 -tag 形式，例如 [\"child_loving_dog\", \"scat\"]"
+  },
+  "require_rating": {
+    "description": "rating 过滤（可选）",
+    "type": "string",
+    "default": "",
+    "options": ["", "explicit", "safe", "questionable", "sensitive"],
+    "hint": "留空 = 完全不过滤。male_only 下 rating:safe 命中数为 0，填 safe 会取不到图"
+  },
+  "require_active_status": {
+    "description": "只发已通过审核的帖子（可选）",
+    "type": "bool",
+    "default": false,
+    "hint": "rule34 不支持 status: 查询语法，本项由插件本地校验 status==active。关闭 newest 区约 76% 是 pending，开启会略微降低取图成功率"
+  },
+  "media_mode": {
+    "description": "媒体来源",
+    "type": "string",
+    "default": "original",
+    "options": ["original", "sample", "preview"],
+    "hint": "original=file_url 原图；QQ 发送失败或流量紧张时可改 sample/preview"
+  },
+  "image_transfer": {
+    "description": "发送方式",
+    "type": "string",
+    "default": "file",
+    "options": ["file", "base64"],
+    "obvious_hint": true,
+    "hint": "file=插件下载后以本地临时文件发送（默认，大文件最稳）；base64=直接把图片字节放进消息（NapCat 与 AstrBot 不在同一台机器/同一文件系统时用这个，大文件会更慢）。两种都不需要 NapCat 翻墙"
+  },
+  "file_name_mode": {
+    "description": "临时图片的文件名",
+    "type": "string",
+    "default": "camera",
+    "options": ["camera", "hex", "keep"],
+    "labels": ["随机相机名 IMG_20261202_093726_e4ef", "随机 16 位十六进制", "保留 r34_<帖子 id>（调试用）"],
+    "obvious_hint": true,
+    "hint": "默认不再用 r34_<帖子 id> —— 那等于把来源写进文件名，容易被审查按关键词命中。camera 模仿普通相机文件名，hex 是一串随机十六进制；冲突时自动换名不会覆盖。注意走 aiocqhttp 时 AstrBot 会把图片转成 base64 再交给协议端，文件名本身通常不传给 QQ；名字可见的场合是文件服务 URL、File 文件发送、其他平台。"
+  },
+  "allow_gif": {
+    "description": "允许发送 gif 动图",
+    "type": "bool",
+    "default": true,
+    "hint": "按你的要求默认允许，gif 当普通图片发送"
+  },
+  "allow_video": {
+    "description": "允许发送 mp4/webm 等视频",
+    "type": "bool",
+    "default": true,
+    "hint": "按你的要求默认允许，视频用 Video 组件单独一条发送"
+  },
+  "dedup": {
+    "description": "记住已发过的帖子，避免重复",
+    "type": "bool",
+    "default": true,
+    "hint": "记录在 data/plugin_data/astrbot_plugin_r34_setu/seen_ids.json，最多保留 4000 个 ID"
+  },
+  "content_guard": {
+    "description": "违法题材 tag 安全网",
+    "type": "bool",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "与 rating 过滤无关，只拦截 child/loli/shota/incest 等明显违法 tag（包括用户透传的 tag）。关闭后任何 tag 都直接查 rule34"
+  },
+  "max_file_mb": {
+    "description": "单个文件大小上限（MB）",
+    "type": "int",
+    "default": 0,
+    "slider": { "min": 0, "max": 60 },
+    "hint": "0 = 不限制。超大原图会让 NapCat 发送失败，建议 0 或 25"
+  },
+  "send_caption": {
+    "description": "附带帖子编号与 tag 文本",
+    "type": "bool",
+    "default": false,
+    "hint": "关闭 = 只发图/视频。开启后文本含 tag，可能提高 QQ 审查风险"
+  },
+  "stop_event": {
+    "description": "命中后阻止 AI 再次回复该消息",
+    "type": "bool",
+    "default": true
+  },
+  "error_notice": {
+    "description": "失败时回复一句错误提示",
+    "type": "bool",
+    "default": true
+  },
+  "max_attempts": {
+    "description": "取图重试次数（含换帖与 HTTP 重试）",
+    "type": "int",
+    "default": 5,
+    "slider": { "min": 1, "max": 15 }
+  },
+  "request_timeout": {
+    "description": "单次 HTTP 超时（秒）",
+    "type": "int",
+    "default": 40,
+    "slider": { "min": 5, "max": 180 }
+  },
+  "api_min_interval_ms": {
+    "description": "两次 API 请求的最小间隔（毫秒）",
+    "type": "int",
+    "default": 0,
+    "slider": { "min": 0, "max": 3000 },
+    "hint": "0 = 不限频。rule34 限流为 60 次/60 秒，若频繁看到取图失败可设 800-1000"
+  },
+  "count_cache_minutes": {
+    "description": "tag 命中总数缓存时长（分钟）",
+    "type": "int",
+    "default": 360,
+    "hint": "随机靠随机 pid，需要先拿该 tag 的帖子总数；缓存可省掉一半请求"
+  },
+  "temp_ttl_minutes": {
+    "description": "临时图片清理时限（分钟）",
+    "type": "int",
+    "default": 30,
+    "hint": "插件发出的图片默认由 AstrBot 发送后删除；这里是兜底清扫，清理超时残留"
+  },
+  "api_base": {
+    "description": "API 根地址（可换镜像）",
+    "type": "string",
+    "default": "https://api.rule34.xxx/index.php",
+    "hint": "dapi 路径为 index.php?page=dapi&s=post&q=index；换镜像时保持这个结构"
+  }
+}
