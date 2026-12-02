@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+
+# 填好凭据后的 AstrBot 配置不要提交
+data/
+*.env
