@@ -132,6 +132,10 @@ DEFAULT_CONF: dict[str, Any] = {
     "require_active_status": False,
     "media_mode": "original",
     "image_transfer": "file",
+    "send_mode": "image",
+    "forward_name": "图集",
+    "forward_uin": "",
+    "forward_layout": "single",
     "file_name_mode": "camera",
     "max_file_mb": 0,
     "send_caption": False,
@@ -742,6 +746,9 @@ class R34SetuPlugin(Star):
             return
 
         transfer = str(self.conf.get("image_transfer", "file") or "file").lower()
+        mode = str(self.conf.get("send_mode", "image") or "image").strip().lower()
+        # 转发模式下卡片里的图走 base64，不写临时文件（白写一遍还留下痕迹）
+        forward_ok = mode in ("forward", "node", "合并转发") and self._forward_supported(event)
         images: list[Any] = []
         videos: list[dict[str, Any]] = []
         notes: list[str] = []
@@ -750,6 +757,8 @@ class R34SetuPlugin(Star):
                 notes.append(item["note"])
             if item["ext"] in VIDEO_EXTS:
                 videos.append(item)
+                continue
+            if forward_ok:
                 continue
             if transfer == "base64":
                 images.append(self._image_from_bytes(item["data"]))
@@ -760,7 +769,8 @@ class R34SetuPlugin(Star):
             images.append(Comp.Image.fromFileSystem(path))
             self._track(event, path)
 
-        if not images and not videos:
+        forward_items = [i for i in picked if i["ext"] not in VIDEO_EXTS and i.get("data")] if forward_ok else []
+        if not forward_items and not images and not videos:
             if self.conf.get("error_notice", True):
                 yield event.plain_result("🚫 图片准备好了但发送失败（写临时文件出错）")
             return
@@ -769,11 +779,38 @@ class R34SetuPlugin(Star):
             event.stop_event()  # 不让 LLM 再回一条
         self._save_seen()
 
-        if images:
-            chain: list[Any] = images
+        def send_plain_images() -> list[Any]:
+            """退回直接发图：转发模式下这些组件还没构建，现场补一遍。"""
+            built: list[Any] = []
+            for item in forward_items or picked:
+                if item["ext"] in VIDEO_EXTS:
+                    continue
+                path = self._write_temp(item)
+                if not path:
+                    continue
+                built.append(Comp.Image.fromFileSystem(path))
+                self._track(event, path)
+            if self.conf.get("send_caption", False) and notes:
+                return [Comp.Plain(text=" · ".join(notes)), *built]
+            return built
+
+        def plain_images() -> list[Any]:
+            chain = images
             if self.conf.get("send_caption", False) and notes:
                 chain = [Comp.Plain(text=" · ".join(notes)), *images]
-            yield event.chain_result(chain)
+            return chain
+
+        if forward_ok and forward_items:
+            try:
+                async for out in self._send_forward(event, forward_items, notes):
+                    yield out
+            except Exception as e:  # noqa: BLE001
+                logger.warning(f"[{PLUGIN_NAME}] 合并转发失败，退回直接发图：{type(e).__name__}: {e}")
+                fallback = send_plain_images()
+                if fallback:
+                    yield event.chain_result(fallback)
+        elif images:
+            yield event.chain_result(plain_images())
 
         # 视频单独发：QQ 对「一条消息里既有图又有视频」支持不稳定
         for item in videos:
@@ -790,6 +827,57 @@ class R34SetuPlugin(Star):
                 continue
             yield event.chain_result([Comp.Video.fromFileSystem(path)])
             self._track(event, path)
+
+    FORWARD_CAPABLE = ("aiocqhttp", "onebot", "napcat")
+
+    def _forward_supported(self, event: AstrMessageEvent) -> bool:
+        """合并转发（Node/Nodes）只有 OneBot 系协议端认。"""
+        try:
+            from astrbot.api.message_components import Node, Nodes  # noqa: F401
+        except Exception:
+            return False
+        try:
+            name = str(event.get_platform_name() or "").lower()
+        except Exception:
+            name = ""
+        if not name:
+            return True
+        return any(k in name for k in self.FORWARD_CAPABLE)
+
+    def _forward_identity(self, event: AstrMessageEvent) -> tuple[str, str]:
+        nick = str(self.conf.get("forward_name", "") or "").strip() or "图集"
+        uin = str(self.conf.get("forward_uin", "") or "").strip()
+        if not uin:
+            try:
+                uin = str(event.get_self_id() or "0")
+            except Exception:
+                uin = "0"
+        return nick, uin
+
+    async def _send_forward(self, event: AstrMessageEvent, items: list[dict[str, Any]], notes: list[str]):
+        from astrbot.api.message_components import Image, Node, Nodes, Plain
+
+        nick, uin = self._forward_identity(event)
+        layout = str(self.conf.get("forward_layout", "single") or "single").strip().lower()
+        want_caption = bool(self.conf.get("send_caption", False))
+
+        def one_node(pieces: list[Any]) -> Any:
+            return Node(content=pieces, name=nick, uin=uin)
+
+        def pieces_for(item: dict[str, Any]) -> list[Any]:
+            parts: list[Any] = [Image.fromBase64(base64.b64encode(item["data"]).decode())]
+            if want_caption and item.get("note"):
+                parts.insert(0, Plain(text=str(item["note"])))
+            return parts
+
+        if layout in ("each", "per_image", "每图一页"):
+            nodes = [one_node(pieces_for(item)) for item in items]
+        else:
+            merged: list[Any] = []
+            for item in items:
+                merged.extend(pieces_for(item))
+            nodes = [one_node(merged)]
+        yield event.chain_result([Nodes(nodes)])
 
     @staticmethod
     def _track(event: AstrMessageEvent, path: str) -> None:
