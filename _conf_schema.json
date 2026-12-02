@@ -87,12 +87,44 @@
     "hint": "original=file_url 原图；QQ 发送失败或流量紧张时可改 sample/preview"
   },
   "image_transfer": {
-    "description": "发送方式",
+    "description": "图片传输方式",
     "type": "string",
     "default": "file",
     "options": ["file", "base64"],
     "obvious_hint": true,
     "hint": "file=插件下载后以本地临时文件发送（默认，大文件最稳）；base64=直接把图片字节放进消息（NapCat 与 AstrBot 不在同一台机器/同一文件系统时用这个，大文件会更慢）。两种都不需要 NapCat 翻墙"
+  },
+  "send_mode": {
+    "description": "发送方式",
+    "type": "string",
+    "default": "image",
+    "options": ["image", "forward"],
+    "labels": ["直接发图片", "合并转发（伪转发，抗吞）"],
+    "obvious_hint": true,
+    "hint": "forward = 把本次的图打包成一张「聊天记录」卡片（OneBot 的 node / 合并转发）。QQ 对卡片的处理跟单张大图不同，很多人用它绕过图片被吞。实现走 AstrBot 自己的 Node/Nodes 组件，aiocqhttp 适配器会自动调 send_group_forward_msg / send_private_forward_msg，群聊私聊都对（实测 AstrBot v4.29.4 源码）。只对 OneBot 系协议端有效：平台不支持、或转发抛异常时会自动退回直接发图，消息不会整条消失。卡片上的名字/QQ 号见下面三项。注意卡片要点开才能看图，封面只显示前几条预览。"
+  },
+  "forward_name": {
+    "description": "转发卡片显示的名字",
+    "type": "string",
+    "default": "图集",
+    "obvious_hint": true,
+    "hint": "卡片封面写「来自 图集 的聊天记录」，点开每一页也显示这个名字。随便填，随便伪装。"
+  },
+  "forward_uin": {
+    "description": "转发卡片显示的 QQ 号",
+    "type": "string",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "留空 = 用机器人自己的 QQ 号（最稳）。填别的号只是卡片上显示的文本，部分协议端会校验号是否真实，失败会退回直接发图。"
+  },
+  "forward_layout": {
+    "description": "转发卡片内部布局",
+    "type": "string",
+    "default": "single",
+    "options": ["single", "each"],
+    "labels": ["所有图放一页", "每张图一页"],
+    "obvious_hint": true,
+    "hint": "single = 卡片 1 页里放 N 张图，点开一次看全；each = N 页每页一张（配 send_caption 时每页带标题）。"
   },
   "file_name_mode": {
     "description": "临时图片的文件名",
