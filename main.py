@@ -21,7 +21,7 @@ import os
 import random
 import re
 import time
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import quote, urlencode, urlparse
 
 import aiohttp
@@ -62,12 +62,18 @@ VIDEO_EXTS = {"mp4", "webm", "mkv", "mov", "avi", "flv"}
 
 # 即便 max_file_mb=0（不限制）也留一个硬上限，避免把 bot 内存打爆
 HARD_MAX_BYTES = 64 * 1024 * 1024
+# Telegram Bot API 的 send_photo 上限 10MB，留点余量（超了先压，压不下换一张）
+TELEGRAM_PHOTO_LIMIT = 9 * 1024 * 1024
 
 # 数量表达：x3 / ×3 / 3 / 3张 / 3p / 3枚 / 3页 / 3连
-COUNT_RE = re.compile(r"^(?:[xX×*])?(\d{1,2})(?:张|枚|页|连|p|P|pcs?)?$")
+COUNT_RE = re.compile(r"^(?:[xX×*])?(\d{1,3})(?:张|枚|页|连|p|P|pcs?)?$")
 # 合法的 tag token：兼容 rule34 的 -tag 排除与 rating:xxx 元语法
-TAG_RE = re.compile(r"^-{0,1}[A-Za-z0-9_()\[\].*:+/'<>-]{1,64}$")
+TAG_RE = re.compile(r"^-{0,2}[A-Za-z0-9_()\[\].*:+/\x27\x22<>$\u2060-]{1,128}$")
+WORD_JOIN = "\u2060"  # 引号里的空格先换成它，避免 `"long legs"` 被拆成两个 token
+QUOTE_SPAN_RE = re.compile(r'"([^"\n]{1,128})"')
+MAX_TAG_TOKENS = 20  # 一条消息里最多采纳多少个用户 tag（数量不受这个上限影响）
 URLISH_RE = re.compile(r"^(?:https?|ftp|www\.)[:/]", re.IGNORECASE)
+URL_STRIP_RE = re.compile(r"(?:https?://|ftp://|www\.)\S+", re.IGNORECASE)
 # OneBot 适配器会把「非首个 @」渲染成 " @昵称(123456) "，解析前先剥掉
 AT_NOISE_RE = re.compile(r"@[\w\u4e00-\u9fff\-]+\(\d+\)")
 
@@ -131,6 +137,9 @@ DEFAULT_CONF: dict[str, Any] = {
     "require_rating": "",
     "require_active_status": False,
     "media_mode": "original",
+    "auto_webp_to_jpg": True,
+    "strict_image_integrity": True,
+    "telegram_max_mb": 0,
     "image_transfer": "file",
     "send_mode": "image",
     "forward_name": "图集",
@@ -176,8 +185,9 @@ class TagPolicyError(Exception):
 
 
 def normalize_tag(tag: str) -> str:
-    """rule34 的 tag 用下划线连接，把用户输入的空格顺手转成下划线。"""
+    """rule34 的 tag 用下划线连接：`"long legs"` -> `long_legs`。引号只是分组符号，去掉。"""
     tag = str(tag).strip().lower()
+    tag = tag.replace('"', "").replace(WORD_JOIN, "_")
     tag = re.sub(r"\s+", "_", tag)
     tag = re.sub(r"_+", "_", tag).strip("_")
     return tag
@@ -221,6 +231,21 @@ def build_tag_query(
     return " ".join(parts)
 
 
+def _normalize_token(token: str) -> str:
+    """去掉外层引号，把引号内保护的空格还原成 rule34 的下划线写法。
+
+    `"femboy solicat"` 必须还原成 `femboy_solicat`（rule34 的复合 tag），
+    但已经带下划线的复合 tag 不再二次转换，所以 `"fem solicat"` 只会变成 `fem solicat`
+    （这正是它搜不到东西的原因 —— rule34 里那个 tag 叫 femboy_solicat）。
+    """
+    token = token.strip()
+    if len(token) >= 2 and token[0] == '"' and token[-1] == '"':
+        token = token[1:-1].strip()
+    if WORD_JOIN in token:
+        token = token.replace(WORD_JOIN, "_").replace(" ", "_")
+    return token
+
+
 def parse_request(
     text: str,
     keywords: list[str],
@@ -236,6 +261,9 @@ def parse_request(
         return None
 
     cleaned = AT_NOISE_RE.sub(" ", text)
+    cleaned = URL_STRIP_RE.sub(" ", cleaned)  # 整段链接先抹掉，别把 `example/x` 当 tag
+    # 引号里的空格不许拆散：`涩图 "long legs" 2` 是一个 tag + 一个数量
+    cleaned = QUOTE_SPAN_RE.sub(lambda m: '"' + m.group(1).replace(" ", WORD_JOIN) + '"', cleaned)
     low = cleaned.lower()
 
     hit: tuple[int, int] | None = None  # (关键词位置, 关键词长度)
@@ -250,38 +278,43 @@ def parse_request(
         return None
 
     start, klen = hit
-    head_tokens = [t for t in re.split(r"[\s,，、;；]+", cleaned[:start]) if t]
-    tail_tokens = [t for t in re.split(r"[\s,，、;；]+", cleaned[start + klen :]) if t]
+    sep_re = r"[\s,，、;；。.!！?？~～]+"
+    head_tokens = [t for t in re.split(sep_re, cleaned[:start]) if t]
+    tail_tokens = [t for t in re.split(sep_re, cleaned[start + klen :]) if t]
 
     count = 1
-    used: set[str] = set()
+    count_idx: int | None = None
 
-    for token in tail_tokens[:3]:  # 涩图3 / 涩图 x3 / 涩图 3张
+    # 数量可以在 tag 之后（涩图 xxx xxx 3）、之前（涩图 3 xxx）或紧贴（涩图3 / 涩图x3）。
+    # 规则：扫完整段尾部，取「最后一个纯数量 token」，其余 token 全部当 tag —— 否则
+    # `涩图 artist:nullq 3` 里的 artist:nullq 会被连着丢掉，`涩图 tag1..tag30 3` 会丢掉数量。
+    for idx, token in enumerate(tail_tokens):
         m = COUNT_RE.match(token)
         if m:
-            count = max(count, int(m.group(1)))
-            used.add(token)
-            break
+            count = int(m.group(1))  # 后面的数字覆盖前面的：符合「最后一个数字是数量」
+            count_idx = idx
 
-    for token in reversed(head_tokens[-3:]):  # 3张涩图 / 来3张涩图
-        m = COUNT_RE.match(token)
-        if m:
-            count = max(count, int(m.group(1)))
-            used.add(token)
-            break
+    if count_idx is None:
+        for token in reversed(head_tokens[-3:]):  # 3张涩图 / 来3张涩图
+            m = COUNT_RE.match(token)
+            if m:
+                count = int(m.group(1))
+                break
 
     extra_tags: list[str] = []
     if tag_passthrough:
-        for token in tail_tokens:
-            if token in used or not TAG_RE.match(token):
+        for idx, token in enumerate(tail_tokens):
+            if idx == count_idx or not TAG_RE.match(token):
                 continue
             if URLISH_RE.match(token):
                 continue  # 不要把链接当成 tag
-            if re.fullmatch(r"[\d\W_]+", token) and not token.startswith("-"):
-                continue  # 纯数字 / 纯符号的假 tag
+            if re.fullmatch(r"\d{1,3}|[\W_]+", token) and not token.startswith(("-", '"')):
+                continue  # 1-3 位纯数字（数量候选）/ 纯符号的假 tag；`2019` 这种 4 位以上是真 tag（实测 male_only 2019 有 22157 条）
             tag = normalize_tag(token)
             if tag and tag not in extra_tags:
                 extra_tags.append(tag)
+            if len(extra_tags) >= MAX_TAG_TOKENS:
+                break
 
     return max(1, min(count, max(1, int(max_images)))), extra_tags
 
@@ -518,7 +551,17 @@ class Rule34Client:
                         ext = self._guess_ext(url, resp.headers.get("Content-Type", ""))
                         if not ext:
                             raise Rule34Error("未知文件格式，跳过这张")
-                        return bytes(data), ext
+                        data = bytes(data)
+                        if bool(self.conf.get("strict_image_integrity", True)) and ext in IMAGE_EXTS:
+                            problem = validate_image_bytes(data, ext)
+                            if problem:
+                                # 半截图发出去只会被拒（Telegram Image_process_failed / NapCat Highway 921），
+                                # 这里当下载失败处理：重试，最后换一张。
+                                last_err = f"图片不完整：{problem}（{len(data) // 1024}KB）"
+                            else:
+                                return data, ext
+                        else:
+                            return data, ext
             except Rule34Error:
                 raise
             except asyncio.TimeoutError:
@@ -548,6 +591,112 @@ class Rule34Client:
             "video/quicktime": "mov",
             "video/x-matroska": "mkv",
         }.get(ctype, "")
+
+
+# ---------------------------------------------------------------------------
+# 图片完整性：半截文件发出去必然被平台拒（Telegram: BadRequest Image_process_failed；
+# NapCat/QQ: [Highway] httpUpload ... code 921），所以发送前先判一次。
+# ---------------------------------------------------------------------------
+
+
+def image_is_truncated(data: bytes, ext: str = "") -> Optional[str]:
+    """只按容器/结束标记判断，不需要第三方库。只抓「少字节」，尾部多出来的填充不算错。"""
+    if not data:
+        return "0 字节"
+    n = len(data)
+    if ext == "webp" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+        declared = int.from_bytes(data[4:8], "little") + 8
+        if n < declared:
+            return f"webp 容器声明 {declared} 字节，实际只有 {n} 字节"
+        return None
+    if ext in ("jpg", "jpeg") or data[:3] == b"\xff\xd8\xff":
+        if data[:3] != b"\xff\xd8\xff":
+            return "不是 JPEG"
+        if b"\xff\xd9" not in data[-64:]:
+            return "JPEG 缺结束标记 FFD9"
+        return None
+    if ext == "png" or data[:8] == b"\x89PNG\r\n\x1a\n":
+        if data[:8] != b"\x89PNG\r\n\x1a\n":
+            return "不是 PNG"
+        body = data.rstrip(b"\x00")  # 允许尾部 0 填充
+        if body[-12:] == b"\x00\x00\x00\x00IEND\xaeB\x60\x82":
+            return None  # 标准结尾：IEND + 固定 CRC
+        idx = body.rfind(b"IEND")
+        if idx < 0:
+            return "PNG 缺 IEND 结束块"
+        if body[idx + 4 : idx + 8] != b"\xae\x42\x60\x82":
+            return "PNG 的 IEND 结束块不完整（尾部被截断）"
+        return None
+    if ext == "gif" or data[:6] in (b"GIF87a", b"GIF89a"):
+        body = data.rstrip(b"\x00")  # 允许尾部 0 填充
+        if not body or body[-1] != 0x3B:
+            return "GIF 缺结束块 0x3B（结束块应在文件末尾）"
+        return None
+    return None
+
+
+def convert_webp_to_jpg(data: bytes) -> tuple[bytes, str]:
+    """webp -> jpg。失败（缺 Pillow / 图本身解不开）就原样返回，绝不因为转码把图弄丢。"""
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return data, "webp"
+    try:
+        img = Image.open(io.BytesIO(data))
+        img.load()
+        if img.mode in {"RGBA", "LA", "PA", "P"} or "transparency" in img.info:
+            rgba = img.convert("RGBA")
+            base = Image.new("RGB", rgba.size, (255, 255, 255))
+            base.paste(rgba, mask=rgba.split()[-1])
+            img = base
+        else:
+            img = img.convert("RGB")
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=92)
+        new = out.getvalue()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug(f"[{PLUGIN_NAME}] webp->jpg 失败，原样发送：{type(exc).__name__}: {exc}")
+        return data, "webp"
+    if len(new) < 256:
+        return data, "webp"
+    return new, "jpg"
+
+
+def _pillow_decode_check(data: bytes) -> tuple[bool, str]:
+    """用 Pillow 真解一次（AstrBot 自带 pillow>=11.2.1）。没有 Pillow 就当通过。"""
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return True, "pillow 不可用"
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            fmt = str(img.format or "")
+            img.verify()
+        with Image.open(io.BytesIO(data)) as img:  # verify() 后实例不可复用，重开一次读像素
+            img.load()
+            return True, fmt
+    except Exception as exc:  # noqa: BLE001
+        return False, f"{type(exc).__name__}: {exc}"
+    return False, "解码失败"
+
+
+def validate_image_bytes(data: bytes, ext: str = "") -> Optional[str]:
+    """返回 None = 可以发；否则返回原因。"""
+    if not data:
+        return "0 字节"
+    if data[:1] in (b"<", b"{", b"["):
+        return "拿到的不是图片（HTML/JSON）"
+    problem = image_is_truncated(data, ext)
+    if problem:
+        return problem
+    ok, detail = _pillow_decode_check(data)
+    if not ok:
+        return f"解码失败（{detail}）"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -615,6 +764,7 @@ class R34SetuPlugin(Star):
         self._seen_file = os.path.join(self.data_dir, "seen_ids.json")
         self.seen_ids: set[int] = set()
         self._taken_names: set[str] = set()
+        self._platform_hint: str = ""
         self._sweep_task: asyncio.Task | None = None
         self._sync_runtime()
         self._load_seen()
@@ -643,6 +793,59 @@ class R34SetuPlugin(Star):
         if isinstance(value, (list, tuple, set)):
             return [str(t) for t in value]
         return [str(value)]
+
+    # -- 平台适配（Telegram 对 Image 走 send_photo：服务端重编码，比 QQ 更容易拒图） --
+
+    def _is_telegram(self) -> bool:
+        return "telegram" in (self._platform_hint or "")
+
+    def _fit_platform_size(self, data: bytes, ext: str) -> tuple[bytes, str, str]:
+        """返回 (字节, 扩展名, 跳过原因)。只对 Telegram 的图片生效；gif 交给 send_animation 不动。
+        webp 先转 jpg（send_photo 对 webp、尤其动图 webp 常判 Image_process_failed），
+        再压进 send_photo 的 10MB 上限（telegram_max_mb 可覆盖）。"""
+        if not self._is_telegram() or ext == "gif" or ext not in IMAGE_EXTS:
+            return data, ext, ""
+        if ext == "webp" and bool(self.conf.get("auto_webp_to_jpg", True)):
+            data, ext = convert_webp_to_jpg(data)
+        try:
+            mb = int(self.conf.get("telegram_max_mb") or 0)
+        except (TypeError, ValueError):
+            mb = 0
+        limit = mb * 1024 * 1024 if mb > 0 else TELEGRAM_PHOTO_LIMIT
+        if len(data) <= limit:
+            return data, ext, ""
+        try:
+            import io
+
+            from PIL import Image
+        except ImportError:
+            return data, ext, f"这张 {len(data) // 1024}KB 超过 Telegram 上限，环境里没有 Pillow 可压缩"
+        try:
+            img = Image.open(io.BytesIO(data))
+            img.load()
+            scale = 1.0
+            for _ in range(4):
+                w, h = img.size
+                cur = (
+                    img
+                    if scale >= 1.0
+                    else img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
+                )
+                src = cur.convert("RGB") if cur.mode not in {"RGB", "L"} else cur
+                for quality in (90, 80, 70, 60):
+                    out = io.BytesIO()
+                    src.save(out, "JPEG", quality=quality)
+                    blob = out.getvalue()
+                    if len(blob) <= limit:
+                        logger.info(
+                            f"[{PLUGIN_NAME}] Telegram 体积适配：{len(data) // 1024}KB -> "
+                            f"{len(blob) // 1024}KB（jpg q{quality}, scale {scale:.2f}）"
+                        )
+                        return blob, "jpg", ""
+                scale *= 0.8
+        except Exception as exc:  # noqa: BLE001
+            return data, ext, f"压缩失败（{type(exc).__name__}: {exc}），这张 {len(data) // 1024}KB 超过 Telegram 上限"
+        return data, ext, f"压到 {len(data) // 1024}KB 之后仍超过 Telegram 上限，换一张"
 
     async def initialize(self) -> None:
         self._sweep_task = asyncio.create_task(self._sweep_temp())
@@ -701,6 +904,10 @@ class R34SetuPlugin(Star):
         try:
             self._sync_runtime()
             self._taken_names.clear()
+            try:
+                self._platform_hint = str(event.get_platform_name() or "").lower()
+            except Exception:  # noqa: BLE001
+                self._platform_hint = ""
             parsed = parse_request(
                 event.get_message_str() or "",
                 _ACTIVE_KEYWORDS,
@@ -921,7 +1128,12 @@ class R34SetuPlugin(Star):
             raise Rule34Error(f"tag `{tags}` 命中 0 条")
 
         attempts = max(1, int(self.conf.get("max_attempts", 5) or 5))
-        dedup = bool(self.conf.get("dedup", True))
+        dedup_user = bool(self.conf.get("dedup", True))
+        # 池子很小的 tag（实测 `male_only xxx` 只有 5 条）配上去重，问几次之后会全部「已发过」
+        # 而永远取不到图 —— 这种 tag 直接允许重复。
+        dedup = dedup_user and count > max(100, need * 20)
+        if dedup_user and not dedup:
+            logger.debug(f"[{PLUGIN_NAME}] tag `{tags}` 只有 {count} 条，太小，本次忽略去重记录")
         allow_gif = bool(self.conf.get("allow_gif", True))
         allow_video = bool(self.conf.get("allow_video", True))
         mode = str(self.conf.get("media_mode", "original") or "original").lower()
@@ -963,6 +1175,16 @@ class R34SetuPlugin(Star):
                 except Rule34Error as e:
                     skipped.append(str(e))
                     continue
+                data, ext, too_big = self._fit_platform_size(data, ext)
+                if too_big:
+                    skipped.append(too_big)
+                    continue
+                # 发送前的最后一道闸：不管字节来自哪里，必须是完整图片
+                if ext in IMAGE_EXTS:
+                    problem = validate_image_bytes(data, ext)
+                    if problem:
+                        skipped.append(f"图片不完整：{problem}（{len(data) // 1024}KB）")
+                        continue
                 post_id = int(post.get("id") or 0)
                 if dedup and post_id:
                     self.seen_ids.add(post_id)
