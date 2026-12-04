@@ -86,6 +86,28 @@
     "options": ["original", "sample", "preview"],
     "hint": "original=file_url 原图；QQ 发送失败或流量紧张时可改 sample/preview"
   },
+  "strict_image_integrity": {
+    "description": "发送前检查图片是否完整",
+    "type": "bool",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "代理/CDN 常见只发一半（ClientPayloadError: 只收到 N/M 字节）。半截图在 Telegram 会变成 BadRequest: Image_process_failed，在 NapCat/QQ 会变成 [Highway] httpUpload ... code 921。开启后先按容器/结束标记判截断（RIFF 长度、JPEG 的 FFD9、PNG 的 IEND、GIF 的 0x3B），再用 Pillow 真解一次；不完整就当下载失败重试，重试都不行就换一张，不会把半截图发出去。关掉 = 旧行为（警告一句然后照发）。"
+  },
+  "auto_webp_to_jpg": {
+    "description": "Telegram 上自动把 webp 转成 jpg",
+    "type": "bool",
+    "default": true,
+    "obvious_hint": true,
+    "hint": "只对 Telegram 平台生效。AstrBot 的 Telegram 适配器对图片走 send_photo，由 Telegram 服务端重新编码，webp（尤其带动画的 webp）经常直接返回 BadRequest: Image_process_failed。QQ 端不受影响，原样发送。"
+  },
+  "telegram_max_mb": {
+    "description": "Telegram 单图体积上限(MB)",
+    "type": "int",
+    "default": 0,
+    "slider": [0, 10],
+    "obvious_hint": true,
+    "hint": "0 = 用 9MB（Telegram send_photo 硬上限 10MB）。超过时先用 Pillow 压（质量 90/80/70/60，必要时缩尺寸）转成 jpg；压不下就跳过这张换下一条，避免又吃到 Image_process_failed。只在 Telegram 生效。"
+  },
   "image_transfer": {
     "description": "图片传输方式",
     "type": "string",
