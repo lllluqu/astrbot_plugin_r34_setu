@@ -1,6 +1,6 @@
 name: astrbot_plugin_r34_setu
 display_name: 涩图 · rule34 male_only
-version: 1.3.0
+version: 1.7.0
 author: lllluqu
 desc: >-
   消息中包含【色图】【涩图】【涩涩】等关键词时，从 rule34.xxx 的 male_only tag 分类下随机抽取图片，
@@ -8,6 +8,13 @@ desc: >-
   由插件自行下载原图后以本地文件发送（避免 NapCat 自行抓取 URL 失败）。
   支持两种发送方式：直接发图片，或伪造「合并转发」聊天记录卡片（send_mode=forward，卡片里的图内联 base64、
   不落盘；平台不认或转发失败会自动退回直接发图）。
-short_desc: 关键词触发，从 rule34.xxx male_only 随机发图（支持代理 / 合并转发卡片）
+  发送前会校验图片是否完整（RIFF/FFD9/IEND/0x3B + Pillow 真解），被切断的半截图自动重取一次、仍不完整就换下一张，
+  不再把半截图交给协议端；Telegram 平台自动 webp→jpg 并按 9MB 上限压缩。
+  「多个 tag + 数量」解析：`涩图 xxx xxx xxx xxx 5`、`涩图 artist:nullq 3` 会把关键词后面的 tag 全部保留（AND，最多 20 个），
+  只把最后一个纯数字 token 当张数（`x3`/`3`/`3张`/`3页` 都认，写在关键词前面也算）；引号内的空格不拆开，`"long legs"` → `long_legs`。
+  tag 组合在 rule34 没有命中时会明确回「tag 命中 0 条」，不会改发随机图；README 附实测的 tag 命中数表。
+  4 位以上的纯数字当 tag（实测 `male_only 2019` = 22159、`male_only 4k` = 1572），1-3 位纯数字才当张数；
+  tag 命中总数很小（≤100 或 ≤张数×20，例如 `male_only xxx` 只有 5 条）时自动放开去重，避免问几次就再也取不到图。
+short_desc: 关键词触发，从 rule34.xxx male_only 随机发图（代理 / 多 tag+数量 / 合并转发卡片 / 半截图防护）
 repo: "https://github.com/lllluqu/astrbot_plugin_r34_setu"
 astrbot_version: ">=4.16.0"
